@@ -209,6 +209,31 @@ static struct dsi_cmd_desc backlight_cmd = {
 	led_pwm1
 };
 
+#ifdef CONFIG_F_SKYDISP_SHARP_DIMMING_CTRL
+static char dimming_ctl[2] = {0x53, 0x00};
+static struct dsi_cmd_desc dimming_ctrl_cmd = {
+	{DTYPE_DCS_WRITE1, 1, 0, 0, 1, sizeof(dimming_ctl)},
+	dimming_ctl
+};
+
+static void dimming_onoff_ctrl(struct mdss_dsi_ctrl_pdata *ctrl, bool state)
+{
+	struct dcs_cmd_req cmdreq;
+
+	if (ctrl->dimming_state_check == state)
+		return;
+
+	dimming_ctl[1] = state ? 0x2c : 0x24;
+	memset(&cmdreq, 0, sizeof(cmdreq));
+	cmdreq.cmds = &dimming_ctrl_cmd;
+	cmdreq.cmds_cnt = 1;
+	cmdreq.flags = CMD_REQ_COMMIT | CMD_CLK_CTRL;
+	msleep(1);
+	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
+	ctrl->dimming_state_check = state;
+}
+#endif
+
 void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 {
 	struct dcs_cmd_req cmdreq;
@@ -221,6 +246,11 @@ void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 #else
 //PWM 10khz
        led_pwm1[2] = (unsigned char)level & 0xFF;
+#endif
+
+#ifdef CONFIG_F_SKYDISP_SHARP_DIMMING_CTRL
+	dimming_onoff_ctrl(ctrl, !ctrl->onoff_state);
+	ctrl->onoff_state = false;
 #endif
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
@@ -2347,10 +2377,10 @@ static int mdss_dsi_panel_on(struct mdss_panel_data *pdata)
 
 		if (ctrl->on_cmds.cmd_cnt){
 #if defined(CONFIG_MACH_MSM8974_EF56S) || defined(CONFIG_F_SKYDISP_EF60_SS)
-	       	if(ctrl->lcd_on_skip_during_bootup)
+			if (ctrl->lcd_on_skip_during_bootup)
 				ctrl->on_cmds.buf[189] = 0x00;
 #elif defined(CONFIG_F_SKYDISP_EF59_SS)
-	      		 if(ctrl->lcd_on_skip_during_bootup)
+			if (ctrl->lcd_on_skip_during_bootup)
 				ctrl->on_cmds.buf[160] = 0x00;
 #endif
 
@@ -2376,6 +2406,11 @@ static int mdss_dsi_panel_on(struct mdss_panel_data *pdata)
 			ctrl->onflag = true;
 #endif
 		}
+#endif
+#ifdef CONFIG_F_SKYDISP_SHARP_DIMMING_CTRL
+	/* Panel-on commands enable dimming; bypass it for the first update. */
+	ctrl->dimming_state_check = true;
+	ctrl->onoff_state = true;
 #endif
 	pr_err("%s:-\n", __func__);
 
@@ -2415,6 +2450,9 @@ static int mdss_dsi_panel_off(struct mdss_panel_data *pdata)
 #endif
 #ifdef CONFIG_F_SKYDISP_HBM_FOR_AMOLED
 	//pdata->hbm_flag = 0;
+#endif
+#ifdef CONFIG_F_SKYDISP_SHARP_DIMMING_CTRL
+	ctrl->onoff_state = false;
 #endif
 	pr_err("%s:-\n", __func__);
 

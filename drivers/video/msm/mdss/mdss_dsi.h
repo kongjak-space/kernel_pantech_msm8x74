@@ -402,6 +402,10 @@ struct mdss_dsi_ctrl_pdata {
 	struct dsi_buf rx_buf;
 	struct dsi_buf status_buf;
 	int status_mode;
+#ifdef CONFIG_F_SKYDISP_SHARP_DIMMING_CTRL
+	bool onoff_state;
+	bool dimming_state_check;
+#endif
 
 #ifdef CONFIG_F_SKYDISP_SMARTDIMMING
 	struct delayed_work panel_read_work;

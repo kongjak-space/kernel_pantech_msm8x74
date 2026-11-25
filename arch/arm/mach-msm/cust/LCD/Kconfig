@@ -40,6 +40,7 @@ config DEFINE_LIST_EF56S
 	select F_SKYDISP_CABC_CONTROL
 	select F_SKYDISP_SHARPNESS_CTRL
 	select F_SKYDISP_BACKLIGHT_CMDS_CTL
+	select F_SKYDISP_SHARP_DIMMING_CTRL
 
 endif
 
@@ -81,6 +82,7 @@ config DEFINE_LIST_EF60S
 	select F_SKYDISP_CABC_CONTROL
 	select F_SKYDISP_SHARPNESS_CTRL
 	select F_SKYDISP_BACKLIGHT_CMDS_CTL
+	select F_SKYDISP_SHARP_DIMMING_CTRL
 endif
 
 if MACH_MSM8974_EF65S
@@ -91,6 +93,7 @@ config DEFINE_LIST_EF65S
 	select F_SKYDISP_CABC_CONTROL
 	select F_SKYDISP_SHARPNESS_CTRL
 	select F_SKYDISP_BACKLIGHT_CMDS_CTL
+	select F_SKYDISP_SHARP_DIMMING_CTRL
 endif
 
 if MACH_MSM8974_EF61K
@@ -101,6 +104,7 @@ config DEFINE_LIST_EF61K
 	select F_SKYDISP_CABC_CONTROL
 	select F_SKYDISP_SHARPNESS_CTRL
 	select F_SKYDISP_BACKLIGHT_CMDS_CTL
+	select F_SKYDISP_SHARP_DIMMING_CTRL
 endif
 
 if MACH_MSM8974_EF62L
@@ -111,6 +115,7 @@ config DEFINE_LIST_EF62L
 	select F_SKYDISP_CABC_CONTROL
 	select F_SKYDISP_SHARPNESS_CTRL
 	select F_SKYDISP_BACKLIGHT_CMDS_CTL
+	select F_SKYDISP_SHARP_DIMMING_CTRL
 endif
 
 if MACH_MSM8974_EF63S
@@ -311,6 +316,14 @@ config F_SKYDISP_EF63_DRIVER_IC_CHECK
 ##############################################################
 config F_SKYDISP_AMOLED_READ_DATA
 	bool	
+
+##############################################################
+# owner  : p12452, kkcho
+# date    : 2014.05.07
+# Description : [EF60] IC_DIMMING_CONTROL
+##############################################################
+config F_SKYDISP_SHARP_DIMMING_CTRL
+	bool
 
 	
 ##############################################################
