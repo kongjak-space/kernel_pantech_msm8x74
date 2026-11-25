@@ -27,19 +27,6 @@
 #define DEF_PA 0xff
 #define PCC_ADJ 0x80
 
-struct kcal_lut_data {
-    int red;
-    int green;
-    int blue;
-    int minimum;
-    int enable;
-    int invert;
-    int sat;
-    int hue;
-    int val;
-    int cont;
-};
-
 static uint32_t igc_Table_Inverted[IGC_LUT_ENTRIES] = {
 	267390960, 266342368, 265293776, 264245184,
 	263196592, 262148000, 261099408, 260050816,
@@ -132,12 +119,39 @@ static uint32_t igc_Table_RGB[IGC_LUT_ENTRIES] = {
 	48, 32, 16, 0
 };
 
+static int mdss_mdp_kcal_display_commit(void)
+{
+	int i;
+	int ret = 0;
+	struct mdss_mdp_ctl *ctl;
+	struct mdss_data_type *mdata = mdss_mdp_get_mdata();
+
+	for (i = 0; i < mdata->nctl; i++) {
+		ctl = mdata->ctl_off + i;
+		/* pp setup requires mfd */
+		if ((ctl->power_on) && (ctl->mfd)) {
+			ret = mdss_mdp_pp_setup(ctl);
+			if (ret)
+				pr_err("%s: setup failed: %d\n", __func__, ret);
+		}
+	}
+
+	return ret;
+}
+
 static void mdss_mdp_kcal_update_pcc(struct kcal_lut_data *lut_data)
 {
 	u32 copyback = 0;
 	struct mdp_pcc_cfg_data pcc_config;
 
 	memset(&pcc_config, 0, sizeof(struct mdp_pcc_cfg_data));
+
+	lut_data->red = lut_data->red < lut_data->minimum ?
+		lut_data->minimum : lut_data->red;
+	lut_data->green = lut_data->green < lut_data->minimum ?
+		lut_data->minimum : lut_data->green;
+	lut_data->blue = lut_data->blue < lut_data->minimum ?
+		lut_data->minimum : lut_data->blue;
 
 	pcc_config.block = MDP_LOGICAL_BLOCK_DISP_0;
 	pcc_config.ops = lut_data->enable ? MDP_PP_OPS_WRITE | MDP_PP_OPS_ENABLE :
@@ -187,16 +201,27 @@ static void mdss_mdp_kcal_update_igc(struct kcal_lut_data *lut_data)
 	mdss_mdp_igc_lut_config(&igc_config, &copyback, copy_from_kernel);
 }
 
-static void kcal_apply_values(struct kcal_lut_data *lut_data)
+static struct platform_device kcal_ctrl_device;
+
+void kcal_ext_apply_values(int red, int green, int blue)
 {
-	lut_data->red = (lut_data->red < lut_data->minimum) ?
-		lut_data->minimum : lut_data->red;
-	lut_data->green = (lut_data->green < lut_data->minimum) ?
-		lut_data->minimum : lut_data->green;
-	lut_data->blue = (lut_data->blue < lut_data->minimum) ?
-		lut_data->minimum : lut_data->blue;
+	struct kcal_lut_data *lut_data =
+				platform_get_drvdata(&kcal_ctrl_device);
+
+	lut_data->red = red / 128;
+	lut_data->green = green / 128;
+	lut_data->blue = blue / 128;
 
 	mdss_mdp_kcal_update_pcc(lut_data);
+	mdss_mdp_kcal_display_commit();
+}
+
+struct kcal_lut_data kcal_ext_show_values(void)
+{
+	struct kcal_lut_data *lut_data =
+				platform_get_drvdata(&kcal_ctrl_device);
+
+	return *lut_data;
 }
 
 static ssize_t kcal_store(struct device *dev, struct device_attribute *attr,
@@ -223,7 +248,8 @@ static ssize_t kcal_store(struct device *dev, struct device_attribute *attr,
 	lut_data->green = kcal_g;
 	lut_data->blue = kcal_b;
 
-	kcal_apply_values(lut_data);
+	mdss_mdp_kcal_update_pcc(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -253,7 +279,8 @@ static ssize_t kcal_min_store(struct device *dev,
 
 	lut_data->minimum = kcal_min;
 
-	kcal_apply_values(lut_data);
+	mdss_mdp_kcal_update_pcc(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -288,6 +315,7 @@ static ssize_t kcal_enable_store(struct device *dev,
 	mdss_mdp_kcal_update_pcc(lut_data);
 	mdss_mdp_kcal_update_pa(lut_data);
 	mdss_mdp_kcal_update_igc(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -320,6 +348,7 @@ static ssize_t kcal_invert_store(struct device *dev,
 	lut_data->invert = kcal_invert;
 
 	mdss_mdp_kcal_update_igc(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -349,6 +378,7 @@ static ssize_t kcal_sat_store(struct device *dev,
 	lut_data->sat = kcal_sat;
 
 	mdss_mdp_kcal_update_pa(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -378,6 +408,7 @@ static ssize_t kcal_hue_store(struct device *dev,
 	lut_data->hue = kcal_hue;
 
 	mdss_mdp_kcal_update_pa(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -407,6 +438,7 @@ static ssize_t kcal_val_store(struct device *dev,
 	lut_data->val = kcal_val;
 
 	mdss_mdp_kcal_update_pa(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
@@ -436,6 +468,7 @@ static ssize_t kcal_cont_store(struct device *dev,
 	lut_data->cont = kcal_cont;
 
 	mdss_mdp_kcal_update_pa(lut_data);
+	mdss_mdp_kcal_display_commit();
 
 	return count;
 }
