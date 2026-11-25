@@ -818,6 +818,7 @@ aliases { /* DMB_SPI */
 		qcom,cdc-micbias2-ext-cap;
 		qcom,cdc-micbias3-ext-cap;
 		qcom,cdc-micbias4-ext-cap;
+		qcom,cdc-micbias-cfilt3-mv = <1800>;
 		
 		/* If boot isn't available, vph_pwr_vreg can be used instead */
 		cdc-vdd-spkdrv-supply = <&pm8941_boost>;
