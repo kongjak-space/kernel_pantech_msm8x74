@@ -2796,6 +2796,9 @@ uint8_t write_multitouchscreen_T100_config(uint8_t instance, touch_multitouchscr
 	{
 		return(CFG_WRITE_FAILED);
 	}
+	object_address = get_object_address(TOUCH_MULTITOUCHSCREEN_T100, instance);
+	if (object_address == 0)
+		return CFG_WRITE_FAILED;
 	tmp = (uint8_t *) kmalloc(object_size, GFP_KERNEL | GFP_ATOMIC);
 	if (tmp == NULL)
 	{
@@ -2831,10 +2834,6 @@ uint8_t write_multitouchscreen_T100_config(uint8_t instance, touch_multitouchscr
 	*(tmp + 52) = cfg.scrareahyst;
 	*(tmp + 53) = cfg.intthrhyst;	
 
-	object_address = get_object_address(TOUCH_MULTITOUCHSCREEN_T100,instance);
-
-	if (object_address == 0)
-		return(CFG_WRITE_FAILED);
 
 	status = write_mem(object_address, object_size, tmp);
   dbg_op(" write_multitouchscreen_T100_config object_type -> %d , object_Address -> %d, object_size -> %d\n",TOUCH_MULTITOUCHSCREEN_T100,object_address,object_size);
