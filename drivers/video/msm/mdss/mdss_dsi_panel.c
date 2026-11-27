@@ -1011,8 +1011,8 @@ void hbm_control_ddi(struct mdss_panel_data *pdata, int state)
 		mdss_dsi_cmds_send(ctrl_pdata,&cmdreq,&locking_cmd);
 		ctrl_pdata->hbm_onoff = false;
 	}	
-	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_ON, true);
 	mdss_dsi_set_tx_power_mode(1 , &ctrl_pdata->panel_data );
+	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF, false);
 	//pdata->hbm_flag = state;
 	pr_info("Oled hbm %s \n",state ? "on" : "off" );
 }
