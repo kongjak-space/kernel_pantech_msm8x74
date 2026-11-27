@@ -2817,7 +2817,7 @@ static ssize_t fpc1080_read(struct file *file, char *buff,
 				size_t count, loff_t *ppos)
 {
 	int error;
-	unsigned int max_dat;
+	unsigned int max_dat, first;
 
 	struct fpc1080_data *fpc1080 = file->private_data;
 	error = 0;
@@ -2829,32 +2829,26 @@ static ssize_t fpc1080_read(struct file *file, char *buff,
 		error = wait_event_interruptible(
 				fpc1080->waiting_data_avail,
 				(fpc1080->capture_done || fpc1080->avail_data));
+		if (error)
+			goto out;
 	}
 
 	max_dat = (count > fpc1080->avail_data) ? fpc1080->avail_data : count;
 	if (max_dat) {
-		if(fpc1080->data_offset + max_dat >= FPC1080_IMAGE_BUFFER_SIZE){
-			int remain_dat = FPC1080_IMAGE_BUFFER_SIZE - fpc1080->data_offset;
-			error = copy_to_user(buff,
-								&fpc1080->huge_buffer[fpc1080->data_offset], 
-								remain_dat);
-			if (error)
-				goto out;
-			fpc1080->data_offset = 0;
-			max_dat -= remain_dat;	
-			fpc1080->avail_data -= remain_dat;
-		}
-
-		if(max_dat > 0)	{
-		error = copy_to_user(buff,
-			&fpc1080->huge_buffer[fpc1080->data_offset], max_dat);
-		if (error)
+		first = min(max_dat,
+			    FPC1080_IMAGE_BUFFER_SIZE - fpc1080->data_offset);
+		if (copy_to_user(buff,
+				fpc1080->huge_buffer + fpc1080->data_offset, first) ||
+		    (max_dat > first &&
+		     copy_to_user(buff + first, fpc1080->huge_buffer,
+				  max_dat - first))) {
+			error = -EFAULT;
 			goto out;
-
-		fpc1080->data_offset += max_dat;
+		}
+		fpc1080->data_offset = (fpc1080->data_offset + max_dat) %
+				      FPC1080_IMAGE_BUFFER_SIZE;
 		fpc1080->avail_data -= max_dat;
 		error = max_dat;
-	}
 	}
 out:
 	up(&fpc1080->mutex);
