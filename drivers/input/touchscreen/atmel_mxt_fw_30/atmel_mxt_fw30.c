@@ -89,6 +89,8 @@ static struct power_suspend mxt_power_suspend = {
 };
 #endif
 
+static bool touch_mode_config_valid;
+
 /*------------------------------ functions prototype -----------------------------------*/
 uint8_t init_touch_driver(void);
 uint8_t reset_chip(void);
@@ -99,7 +101,7 @@ uint8_t backup_config(void);
 /*------------------------------ General Object Config Write----------------------------*/
 uint8_t write_power_T7_config(gen_powerconfig_t7_config_t power_config);
 uint8_t write_acquisition_T8_config(gen_acquisitionconfig_t8_config_t acq_config);
-void mxt_Acquisition_Config_T8_Init(void);
+int mxt_Acquisition_Config_T8_Init(void);
 /*------------------------------ Touch Object Config Write------------------------------*/
 uint8_t write_keyarray_T15_config(uint8_t key_array_number, touch_keyarray_t15_config_t cfg);
 uint8_t write_proximity_T23_config(uint8_t instance, touch_proximity_t23_config_t cfg);
@@ -132,8 +134,8 @@ uint8_t write_selfcapcbcrconfig_T102_config(uint8_t instance, spt_selfcapcbcrcon
 uint8_t write_auxtouch_T104_config(spt_auxtouchconfig_t104_config_t cfg);
 uint8_t write_drivenplatehover_T105_config(spt_drivenplatehoverconfig_t105_config_t cfg);
 
-void mxt_Multitouchscreen_T100_Init(void);
-void mxt_Stylus_T47_Config_Init(void);
+int mxt_Multitouchscreen_T100_Init(void);
+int mxt_Stylus_T47_Config_Init(void);
 
 uint8_t write_simple_config(uint8_t object_type, uint8_t instance, void *cfg);
 uint8_t get_object_size(uint8_t object_type);
@@ -165,7 +167,8 @@ static ssize_t write(struct file *file, const char *buf, size_t count, loff_t *p
 static long ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 static int ioctl_debug(unsigned long arg);
 static void apply_touch_config(void); 
-static void reset_touch_config(void);
+static int reset_touch_config(void);
+static int mxt_set_touch_mode(unsigned int mode);
 #endif // TOUCH_IO
 #ifdef ITO_TYPE_CHECK
 static int read_touch_id(void);
@@ -308,7 +311,7 @@ static void pan_pmode_check_sup_timer_func(unsigned long data);
 static struct timer_list pan_pmode_autocal_timer;
 static void pan_pmode_autocal_timer_func(unsigned long data);
 void pan_pmode_autocal_wq_func(struct work_struct * p);
-void pan_touch_protection_mode(void);
+int pan_touch_protection_mode(void);
 #endif
 //-- p11309
 
@@ -466,6 +469,7 @@ void pan_pmode_calibration_wq_func(struct work_struct * p)
 {
 	int touch_cnt = 0;
 	int i;
+	mutex_lock(&mxt_fw30_data->lock);
 
 	// Check Touch event count
 	for(i = 0; i < MAX_NUM_FINGER; i++){
@@ -499,6 +503,7 @@ void pan_pmode_calibration_wq_func(struct work_struct * p)
 		mod_timer(&pan_pmode_calibration_timer, jiffies + 
 			msecs_to_jiffies(PAN_PMODE_CALIBRATION_TIME));		
 	}
+	mutex_unlock(&mxt_fw30_data->lock);
 }
 
 static void pan_pmode_touch_good_check_timer_func(unsigned long data)
@@ -507,9 +512,11 @@ static void pan_pmode_touch_good_check_timer_func(unsigned long data)
 }
 void pan_pmode_touch_good_check_wq_func(struct work_struct * p)
 {  
+	mutex_lock(&mxt_fw30_data->lock);
 	dbg_cr(" Touch good calibration.\n");
 	mflag_touch_good_check=true;
 	mxt_Multitouchscreen_T100_Init();
+	mutex_unlock(&mxt_fw30_data->lock);
 }
 
 static void pan_pmode_calibration_timer_func(unsigned long data)
@@ -524,6 +531,7 @@ static void pan_pmode_finger_recovery_disable_timer_func(unsigned long data)
 
 void pan_pmode_finger_recovery_disable_wq_func(struct work_struct * p)
 {
+	mutex_lock(&mxt_fw30_data->lock);
 	acquisition_config.atchcalst = obj_acquisition_config_t8[mTouch_mode].atchcalst;
 	acquisition_config.atchcalsthr = obj_acquisition_config_t8[mTouch_mode].atchcalsthr;
 			
@@ -532,6 +540,7 @@ void pan_pmode_finger_recovery_disable_wq_func(struct work_struct * p)
 		dbg_cr("%s: write_acquisition_T8_config error\n", __func__);
 	}
 	dbg_touch("Disable finger recovery calibration.....\n");	
+	mutex_unlock(&mxt_fw30_data->lock);
 }
 
 static void pan_check_ghost_touch(void)
@@ -941,43 +950,8 @@ static long ts_fops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 		}
 
 	case TOUCH_IOCTL_MULTI_TSP_OBJECT_SEL:
-		// format: obj_sel_# (0~9)
-		if ( arg < TOUCH_MODE_MAX_NUM ) 
-		{
-			if(mTouch_mode == (int)arg) {
-				dbg_cr("[touch_monitor] Touch Mode selection is equal, mTouch_mode -> %d\n",mTouch_mode);
-			}
-			else {
-  				if(mxt_fw30_data->state == SUSMODE)	{
-                    //p16619 keep this code when deleting switch device code
-  					wake_lock_timeout(&touch_pen_wakelock,msecs_to_jiffies(TOUCH_MODE_CHANGE_WAKELOCK_TIMEOUT));
-
-					mTouch_mode = arg;
-
-        			reset_touch_config();
-#ifdef PAN_TOUCH_CAL_PMODE					
-        	if(pan_pmode_resume_cal){
-        	  pan_touch_protection_mode();
-        	}
-#endif			
-					dbg_cr("[touch_monitor] Suspend Touch Mode selection is %d\n", mTouch_mode);
-				}
-				else
-				{		    
-					mTouch_mode = arg;
-        			disable_irq(mxt_fw30_data->client->irq);
-					reset_touch_config();
-#ifdef PAN_TOUCH_CAL_PMODE										
-					if(pan_pmode_resume_cal){
-        	  pan_touch_protection_mode();
-        	}
-#endif					
-					enable_irq(mxt_fw30_data->client->irq);
-
-					dbg_cr("[touch_monitor] Touch Mode selection is %d\n", mTouch_mode);
-				}
-			}
-		}
+		if (arg < TOUCH_MODE_MAX_NUM)
+			return mxt_set_touch_mode(arg);
 		//++ p11309 - 2013.07.10 for Smart Cover Status
 #ifdef PAN_SUPPORT_SMART_COVER
 		else if ( arg == 10 || arg == 11 ) {
@@ -999,6 +973,7 @@ static long ts_fops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 #endif
 		//-- p11309
 		else if ( arg == 20 || arg == 21 ) {
+		  mutex_lock(&mxt_fw30_data->lock);
 		  if(mTouch_mode ==2 || mTouch_mode ==3){
 		    if(arg == 20){
 		      dbg_cr("Touch Pen Idle mode\n");
@@ -1018,6 +993,7 @@ static long ts_fops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 			      dbg_cr("T47 Configuration Fail!!! , Line %d \n\r", __LINE__);		      
 		    }
 		  }
+		  mutex_unlock(&mxt_fw30_data->lock);
 		}
 		break;
 	case TOUCH_IOCTL_SUSPEND :
@@ -1030,11 +1006,13 @@ static long ts_fops_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 
 //++ p11309 - 2013.07.10 for Get Touch Mode
 	case TOUCH_IOCTL_MULTI_TSP_OBJECT_GET:
+		mutex_lock(&mxt_fw30_data->lock);
 #ifdef PAN_SUPPORT_SMART_COVER
 		touch_mode_flag = mTouch_mode + mTouch_cover_status_ui*10;
 #else
 		touch_mode_flag = mTouch_mode;
 #endif
+		mutex_unlock(&mxt_fw30_data->lock);
 		if (copy_to_user(argp, &touch_mode_flag, sizeof(touch_mode_flag))) {
 			dbg_ioctl(" TOUCH_IOCTL_MULTI_TSP_OBJECT_GET\n");
 		}		
@@ -1299,12 +1277,10 @@ static ssize_t write(struct file *file, const char *buf, size_t count, loff_t *p
 		{
 			// format: obj_sel_# (0~9)
 			i = buf[7] - '0';
-			if ( i < TOUCH_MODE_MAX_NUM ) {
-				mTouch_mode = i;
-                disable_irq(mxt_fw30_data->client->irq);
-                reset_touch_config();
-	            enable_irq(mxt_fw30_data->client->irq);
-	      
+			if (i >= 0 && i < TOUCH_MODE_MAX_NUM) {
+				j = mxt_set_touch_mode(i);
+				if (j)
+					return j;
 				dbg_cr(" TOUCH MODE selection is %d\n", mTouch_mode);
 			}			
 //++ p11309 - 2013.07.10 for Smart Cover Status
@@ -1414,8 +1390,12 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 		
 	case RESET_TOUCH_CONFIG:
-		reset_touch_config();
-		break;
+		disable_irq(mxt_fw30_data->client->irq);
+		mutex_lock(&mxt_fw30_data->lock);
+		return_value = reset_touch_config();
+		mutex_unlock(&mxt_fw30_data->lock);
+		enable_irq(mxt_fw30_data->client->irq);
+		return return_value;
 		/*
 		   case READ_ITO_TYPE:
 		   return tsp_ito_type;
@@ -1502,36 +1482,8 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;   
 	 
 	case TOUCH_IOCTL_MULTI_TSP_OBJECT_SEL:
-		// format: obj_sel_# (0~9)
-		if ( arg < TOUCH_MODE_MAX_NUM ) {
-		  if(mTouch_mode == (int)arg){
-		    dbg_cr("[touch_monitor] Touch Mode selection is equal, mTouch_mode -> %d\n",mTouch_mode);
-		  }else{
-		    if(mxt_fw30_data->state == SUSMODE){
-                    //p16619 keep this code when deleting switch device code
-		      wake_lock_timeout(&touch_pen_wakelock,msecs_to_jiffies(TOUCH_MODE_CHANGE_WAKELOCK_TIMEOUT));
-		      mTouch_mode = arg;
-        	reset_touch_config();
-#ifdef PAN_TOUCH_CAL_PMODE								
-        	if(pan_pmode_resume_cal){
-        	  pan_touch_protection_mode();
-        	}
-#endif			
-          dbg_cr("[touch_monitor] Suspend Touch Mode selection is %d\n", mTouch_mode);
-		    }else{		    
-			    mTouch_mode = arg;
-        	disable_irq(mxt_fw30_data->client->irq);
-          reset_touch_config();
-#ifdef PAN_TOUCH_CAL_PMODE							  
-          if(pan_pmode_resume_cal){
-        	  pan_touch_protection_mode();
-        	}
-#endif		  
-          enable_irq(mxt_fw30_data->client->irq);
-			    dbg_cr("[touch_monitor] Touch Mode selection is %d\n", mTouch_mode);
-			  }
-			}
-		}		
+		if (arg < TOUCH_MODE_MAX_NUM)
+			return mxt_set_touch_mode(arg);
 //++ p11309 - 2013.07.10 for Smart Cover Status
 #ifdef PAN_SUPPORT_SMART_COVER
 		else if ( arg == 10 || arg == 11 ) {
@@ -1554,6 +1506,7 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 #endif
 //-- p11309
     else if ( arg == 20 || arg == 21 ) {
+      mutex_lock(&mxt_fw30_data->lock);
       if(mTouch_mode ==2 || mTouch_mode ==3){
         
         if(arg == 20){
@@ -1574,6 +1527,7 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             dbg_cr("T47 Configuration Fail!!! , Line %d \n\r", __LINE__);         
         }
       }
+      mutex_unlock(&mxt_fw30_data->lock);
     }
 
 		break;
@@ -1588,12 +1542,14 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	  
 //++ p11309 - 2013.07.10 for Get Touch Mode
 	case TOUCH_IOCTL_MULTI_TSP_OBJECT_GET:
+		mutex_lock(&mxt_fw30_data->lock);
 
 #ifdef PAN_SUPPORT_SMART_COVER
 		touch_mode_flag = mTouch_mode + mTouch_cover_status_ui*10;
 #else
 		touch_mode_flag = mTouch_mode;
 #endif		
+		mutex_unlock(&mxt_fw30_data->lock);
 		if (copy_to_user(argp, &touch_mode_flag, sizeof(touch_mode_flag))) {
 			dbg_ioctl(" TOUCH_IOCTL_MULTI_TSP_OBJECT_GET\n");
 		}		
@@ -1613,7 +1569,10 @@ static long ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 //++ P13106 TOUCH MODE READ
   case TOUCH_IOCTL_TOUCH_MODE:   
-    if (copy_to_user(argp, &mTouch_mode, sizeof(mTouch_mode))) {
+    mutex_lock(&mxt_fw30_data->lock);
+    touch_mode_flag = mTouch_mode;
+    mutex_unlock(&mxt_fw30_data->lock);
+    if (copy_to_user(argp, &touch_mode_flag, sizeof(touch_mode_flag))) {
       dbg_ioctl("TOUCH_IOCTL_TOUCH_MODE\n");
     }   
     break;
@@ -1936,12 +1895,12 @@ static int read_touch_id(void)
 }
 #endif
 
-void mxt_Power_Sleep(void)
+int mxt_Power_Sleep(void)
 {
 	dbg_func_in();
 
 	if (driver_setup != DRIVER_SETUP_OK)
-		return;
+		return -EIO;
 
 	/* Set Idle Acquisition Interval to 32 ms. */
 	power_config.idleacqint = 0;
@@ -1955,53 +1914,67 @@ void mxt_Power_Sleep(void)
 	/* Write power config to chip. */
 	if (write_power_T7_config(power_config) != CFG_WRITE_OK)	{
 		dbg_cr("%s: T7_POWERCONFIG Configuration Fail!!!\n", __func__);
+		return -EIO;
 	}
 
 	dbg_func_out();
+	return 0;
 }
 
-void mxt_T7_Power_Config_Init(void)
+int mxt_T7_Power_Config_Init(void)
 {
 	power_config = obj_power_config_t7[mTouch_mode];
 
 	/* Write power config to chip. */
-	if (write_power_T7_config(power_config) != CFG_WRITE_OK)
+	if (write_power_T7_config(power_config) != CFG_WRITE_OK) {
 		dbg_cr(" T7 Configuration Fail!!! , Line %d \n", __LINE__);
+		return -EIO;
+	}
+	return 0;
 	}
 
-void mxt_Acquisition_Config_T8_Init(void)
+int mxt_Acquisition_Config_T8_Init(void)
 {
 	dbg_func_in();
 	acquisition_config = obj_acquisition_config_t8[mTouch_mode];
 
 
-	if (write_acquisition_T8_config(acquisition_config) != CFG_WRITE_OK)	
+	if (write_acquisition_T8_config(acquisition_config) != CFG_WRITE_OK) {
 		dbg_cr(" T8 Configuration Fail!!! , Line %d \n", __LINE__);
+		return -EIO;
+	}
 
 	dbg_func_out();
+	return 0;
 }
 
-void mxt_KeyArray_T15_Init(void)
+int mxt_KeyArray_T15_Init(void)
 {
 	keyarray_config = obj_key_array_t15[mTouch_mode];
 
-	if (write_keyarray_T15_config(0, keyarray_config) != CFG_WRITE_OK)
+	if (write_keyarray_T15_config(0, keyarray_config) != CFG_WRITE_OK) {
 		dbg_cr(" T15 Configuration Fail!!! , Line %d \n", __LINE__);
+		return -EIO;
+	}
+	return 0;
 }
 
-void mxt_CommsConfig_T18_Init(void)
+int mxt_CommsConfig_T18_Init(void)
 {
 	comms_config = obj_comm_config_t18[mTouch_mode];
 
 	if (get_object_address(SPT_COMCONFIG_T18, 0) != OBJECT_NOT_FOUND){
-		if (write_comms_T18_config(0, comms_config) != CFG_WRITE_OK)
+		if (write_comms_T18_config(0, comms_config) != CFG_WRITE_OK) {
 			dbg_cr("T18 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 	}
 
 	dbg_func_out();
+	return 0;
 }
 
-void mxt_Gpio_Pwm_T19_Init(void)
+int mxt_Gpio_Pwm_T19_Init(void)
 {
   gpiopwm_config = obj_gpiopwm_config_t19[mTouch_mode];
   /*
@@ -2013,19 +1986,25 @@ void mxt_Gpio_Pwm_T19_Init(void)
 	gpiopwm_config.wake       = obj_gpiopwm_config_t19[mTouch_mode].wake;
 */
 	if (get_object_address(SPT_GPIOPWM_T19, 0) != OBJECT_NOT_FOUND){
-		if (write_gpiopwm_T19_config(0, gpiopwm_config) != CFG_WRITE_OK)
+		if (write_gpiopwm_T19_config(0, gpiopwm_config) != CFG_WRITE_OK) {
 			dbg_cr("T19 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Proximity_Config_T23_Init(void)
+int mxt_Proximity_Config_T23_Init(void)
 {
 	proximity_config = obj_proximity_sensor_t23[mTouch_mode];
 
 	if (get_object_address(TOUCH_PROXIMITY_T23, 0) != OBJECT_NOT_FOUND)	{
-		if (write_proximity_T23_config(0, proximity_config) != CFG_WRITE_OK)
+		if (write_proximity_T23_config(0, proximity_config) != CFG_WRITE_OK) {
 			dbg_cr("T23 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 void mxt_T25_Selftest_Init(void)
@@ -2058,68 +2037,86 @@ void mxt_T25_Selftest_Init(void)
 	dbg_func_out();
 }
 
-void mxt_Grip_Suppression_T40_Config_Init(void)
+int mxt_Grip_Suppression_T40_Config_Init(void)
 {
 	gripsuppression_t40_config = obj_grip_suppression_t40[mTouch_mode];
 
 	if (get_object_address(PROCI_GRIPSUPPRESSION_T40, 0) != OBJECT_NOT_FOUND) {
-		if (write_grip_suppression_T40_config(gripsuppression_t40_config) != CFG_WRITE_OK)
+		if (write_grip_suppression_T40_config(gripsuppression_t40_config) != CFG_WRITE_OK) {
 			dbg_cr("T40 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 
 	}
+	return 0;
 }
 
-void mxt_Touch_Suppression_T42_Config_Init(void)
+int mxt_Touch_Suppression_T42_Config_Init(void)
 {
 	touchsuppression_t42_config = obj_touch_suppression_t42[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_TOUCHSUPPRESSION_T42, 0) != OBJECT_NOT_FOUND){
-		if (write_touch_suppression_T42_config(touchsuppression_t42_config) != CFG_WRITE_OK)
-			dbg_cr("T42 Configuration Fail!!! , Line %d \n", __LINE__);		
+		if (write_touch_suppression_T42_config(touchsuppression_t42_config) != CFG_WRITE_OK) {
+			dbg_cr("T42 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_CTE_T46_Config_Init(void)
+int mxt_CTE_T46_Config_Init(void)
 {
 	cte_t46_config = obj_cte_config_t46[mTouch_mode];
 
 	if (get_object_address(SPT_CTECONFIG_T46, 0) != OBJECT_NOT_FOUND){
-		if (write_CTE_T46_config(0,cte_t46_config) != CFG_WRITE_OK)
+		if (write_CTE_T46_config(0,cte_t46_config) != CFG_WRITE_OK) {
 			dbg_cr("T46 Configuration Fail!!! , Line %d \n", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Stylus_T47_Config_Init(void)
+int mxt_Stylus_T47_Config_Init(void)
 {
 	stylus_t47_config = obj_stylus_t47[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_STYLUS_T47, 0) != OBJECT_NOT_FOUND) {
-		if (write_stylus_T47_config(stylus_t47_config) != CFG_WRITE_OK)
+		if (write_stylus_T47_config(stylus_t47_config) != CFG_WRITE_OK) {
 			dbg_cr("T47 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Adaptive_Threshold_T55_Config_Init(void)
+int mxt_Adaptive_Threshold_T55_Config_Init(void)
 {
 	proci_adaptivethreshold_t55_config = obj_adaptive_threshold_t55[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_ADAPTIVETHRESHOLD_T55, 0) != OBJECT_NOT_FOUND) {
-		if (write_adaptivethreshold_T55_config(proci_adaptivethreshold_t55_config) != CFG_WRITE_OK)
+		if (write_adaptivethreshold_T55_config(proci_adaptivethreshold_t55_config) != CFG_WRITE_OK) {
 			dbg_cr("T55 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
-void mxt_Shieldless_T56_Config_Init(void)
+int mxt_Shieldless_T56_Config_Init(void)
 {
 	proci_shieldless_t56_config = obj_slim_sensor_t56[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_SHIELDLESS_T56, 0) != OBJECT_NOT_FOUND) {
-		if (write_shieldless_T56_config(proci_shieldless_t56_config) != CFG_WRITE_OK)
+		if (write_shieldless_T56_config(proci_shieldless_t56_config) != CFG_WRITE_OK) {
 			dbg_cr("T56 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 void mxt_Timer_T61_Config_Init(void)
@@ -2133,41 +2130,50 @@ void mxt_Timer_T61_Config_Init(void)
 	}
 }
 
-void mxt_Lensbending_T65_Config_Init(void)
+int mxt_Lensbending_T65_Config_Init(void)
 {
 	lensbending_t65_config = obj_lens_bending_t65[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_LENSBENDING_T65, 0) != OBJECT_NOT_FOUND) {
-		if (write_lensbending_T65_config(0,lensbending_t65_config) != CFG_WRITE_OK)
+		if (write_lensbending_T65_config(0,lensbending_t65_config) != CFG_WRITE_OK) {
 			dbg_cr("T65 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Goldenreferences_T66_Config_Init(void)
+int mxt_Goldenreferences_T66_Config_Init(void)
 {
 	goldenreferences_t66_config = obj_mxt_startup_t66[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(SPT_GOLDENREFERENCES_T66, 0) != OBJECT_NOT_FOUND) {
-		if (write_goldenreferences_T66_config(goldenreferences_t66_config) != CFG_WRITE_OK)
+		if (write_goldenreferences_T66_config(goldenreferences_t66_config) != CFG_WRITE_OK) {
 			dbg_cr("T66 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Palmgestureprocessor_T69_Config_Init(void)
+int mxt_Palmgestureprocessor_T69_Config_Init(void)
 {
 	palmgestureprocessor_t69_config = obj_palm_gesture_processor_t69[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCI_PALMGESTUREPROCESSOR_T69, 0) != OBJECT_NOT_FOUND) {
-		if (write_palmgestureprocessor_T69_config(palmgestureprocessor_t69_config) != CFG_WRITE_OK)
+		if (write_palmgestureprocessor_T69_config(palmgestureprocessor_t69_config) != CFG_WRITE_OK) {
 			dbg_cr("T69 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 //++ p11309 - 2013.07.19 for T70 dynamic config
-void mxt_Dynamicconfigurationcontroller_T70_Config_Init(int instance)
+int mxt_Dynamicconfigurationcontroller_T70_Config_Init(int instance)
 {
 	uint16_t object_address = 0;
 
@@ -2186,15 +2192,18 @@ void mxt_Dynamicconfigurationcontroller_T70_Config_Init(int instance)
 	/* Write grip suppression config to chip. */
 	object_address = get_object_address(SPT_DYNAMICCONFIGURATIONCONTROLLER_T70, instance);
 	if ( object_address != OBJECT_NOT_FOUND) {
-		if (write_dynamicconfigurationcontroller_t70_config(instance, dynamicconfigurationcontroller_t70_config) != CFG_WRITE_OK)
+		if (write_dynamicconfigurationcontroller_t70_config(instance, dynamicconfigurationcontroller_t70_config) != CFG_WRITE_OK) {
 			dbg_cr("T70 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
 	else {
 		dbg_cr("T70 Configuration not find object address...Fail!!! , Line %d\n\r", __LINE__);
 }
+	return 0;
 }
 
-void mxt_Dynamicconfigurationcontainer_T71_Config_Init(void)
+int mxt_Dynamicconfigurationcontainer_T71_Config_Init(void)
 {
 	memset((void *)&dynamicconfigurationcontainer_t71_config,0,sizeof(spt_dynamicconfigurationcontainer_t71_config_t));
 
@@ -2212,161 +2221,235 @@ void mxt_Dynamicconfigurationcontainer_T71_Config_Init(void)
 	dynamicconfigurationcontainer_t71_config.data[11] = obj_dynamic_config_container_t71[mTouch_mode].data[11];
 	
 	if (get_object_address(SPT_DYNAMICCONFIGURATIONCONTAINER_T71, 0) != OBJECT_NOT_FOUND) {
-		if (write_dynamicconfigurationcontainer_t71_config(dynamicconfigurationcontainer_t71_config) != CFG_WRITE_OK)
+		if (write_dynamicconfigurationcontainer_t71_config(dynamicconfigurationcontainer_t71_config) != CFG_WRITE_OK) {
 			dbg_cr("T71 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 //-- p11309
 
-void mxt_Noisesuppression_T72_Config_Init(void)
+int mxt_Noisesuppression_T72_Config_Init(void)
 {
 	noisesuppression_t72_config = obj_mxt_charger_t72[mTouch_mode];
 
 	/* Write grip suppression config to chip. */
 	if (get_object_address(PROCG_NOISESUPPRESSION_T72, 0) != OBJECT_NOT_FOUND) {
-		if (write_noisesuppression_T72_config(noisesuppression_t72_config) != CFG_WRITE_OK)
+		if (write_noisesuppression_T72_config(noisesuppression_t72_config) != CFG_WRITE_OK) {
 			dbg_cr("T72 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Glovedetection_T78_Config_Init(void)
+int mxt_Glovedetection_T78_Config_Init(void)
 {
 	glovedetection_t78_config = obj_glove_detect_t78[mTouch_mode];
 
 	if (get_object_address(PROCI_GLOVEDETECTION_T78, 0) != OBJECT_NOT_FOUND) {
-		if (write_glovedetection_T78_config(glovedetection_t78_config) != CFG_WRITE_OK)
+		if (write_glovedetection_T78_config(glovedetection_t78_config) != CFG_WRITE_OK) {
 			dbg_cr("T78 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 #ifdef FEATURE_mXT540S_V_3_0
-void mxt_Retransmissioncompensation_T80_Config_Init(void)
+int mxt_Retransmissioncompensation_T80_Config_Init(void)
 {
 	retransmissioncompensation_t80_config = obj_retransmissioncompensation_t80[mTouch_mode];
 
 	if (get_object_address(PROCI_RETRANSMISSIONCOMPENSATION_T80, 0) != OBJECT_NOT_FOUND) {
-		if (write_retransmissioncompensation_T80_config(retransmissioncompensation_t80_config) != CFG_WRITE_OK)
+		if (write_retransmissioncompensation_T80_config(retransmissioncompensation_t80_config) != CFG_WRITE_OK) {
 			dbg_cr("T80 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Gestureprocess_T84_Config_Init(void)
+int mxt_Gestureprocess_T84_Config_Init(void)
 {
 	gesturepocessor_t84_config = obj_gesturepocessor_t84[mTouch_mode];
 
 	if (get_object_address(PROCI_GESTUREPROCESSOR_T84, 0) != OBJECT_NOT_FOUND) {
-		if (write_gesturepocessor_T84_config(gesturepocessor_t84_config) != CFG_WRITE_OK)
+		if (write_gesturepocessor_T84_config(gesturepocessor_t84_config) != CFG_WRITE_OK) {
 			dbg_cr("T84 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 
 #endif
 
-void mxt_Multitouchscreen_T100_Init(void)
+int mxt_Multitouchscreen_T100_Init(void)
 {	
 	touchscreen_config = obj_multi_touch_t100[mTouch_mode];
 
-	if (write_multitouchscreen_T100_config(0, touchscreen_config) != CFG_WRITE_OK)
+	if (write_multitouchscreen_T100_config(0, touchscreen_config) != CFG_WRITE_OK) {
 		dbg_cr("T100 Configuration Fail!!!, %s, Line %d \n", __func__, __LINE__);
+		return -EIO;
+	}
+	return 0;
 }
 
 #ifdef FEATURE_mXT540S_V_3_0
 
-void mxt_Touchscreenhover_T101_config_Init(void) {
+int mxt_Touchscreenhover_T101_config_Init(void) {
 	touchscreenhover_t101_config = obj_touchscreenhover_t101[mTouch_mode];
 
 	if (get_object_address(SPT_TOUCHSCREENHOVER_T101, 0) != OBJECT_NOT_FOUND) {
-		if (write_touchscreenhover_T101_config(0, touchscreenhover_t101_config) != CFG_WRITE_OK)
+		if (write_touchscreenhover_T101_config(0, touchscreenhover_t101_config) != CFG_WRITE_OK) {
 			dbg_cr("T101 Configuration Fail!!!, %s, Line %d \n", __func__, __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Selfcapcbcrconfig_T102_config_Init(void) {
+int mxt_Selfcapcbcrconfig_T102_config_Init(void) {
 	selfcapcbcrconfig_t102_config = obj_selfcapcbcrconfig_t102[mTouch_mode];
 
 	if (get_object_address(SPT_SELFCAPCBCRCONFIG_T102, 0) != OBJECT_NOT_FOUND) {
-		if (write_selfcapcbcrconfig_T102_config(0, selfcapcbcrconfig_t102_config) != CFG_WRITE_OK)
+		if (write_selfcapcbcrconfig_T102_config(0, selfcapcbcrconfig_t102_config) != CFG_WRITE_OK) {
 			dbg_cr("T102 Configuration Fail!!!, %s, Line %d \n", __func__, __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Schnoisesuppression_T103_config_Init(void) {
+int mxt_Schnoisesuppression_T103_config_Init(void) {
 	schnoisesuppression_t103_config = obj_schnoisesuppression_t103[mTouch_mode];
 
 	if (get_object_address(PROCI_SCHNOISESUPPRESSION_T103, 0) != OBJECT_NOT_FOUND) {
-		if (write_schnoisesuppression_T103_config(0, schnoisesuppression_t103_config) != CFG_WRITE_OK)
+		if (write_schnoisesuppression_T103_config(0, schnoisesuppression_t103_config) != CFG_WRITE_OK) {
 			dbg_cr("T103 Configuration Fail!!!, %s, Line %d \n", __func__, __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Auxtouch_T104_config_Init(void) {
+int mxt_Auxtouch_T104_config_Init(void) {
 	auxtouchconfig_t104_config = obj_auxtouchconfig_t104[mTouch_mode];
 
 	if (get_object_address(SPT_AUXTOUCHCONFIG_T104, 0) != OBJECT_NOT_FOUND) {
-		if (write_auxtouch_T104_config(auxtouchconfig_t104_config) != CFG_WRITE_OK)
+		if (write_auxtouch_T104_config(auxtouchconfig_t104_config) != CFG_WRITE_OK) {
 			dbg_cr("T104 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
-void mxt_Drivenplatehoverconfig_T105_config_Init(void) {
+int mxt_Drivenplatehoverconfig_T105_config_Init(void) {
 	drivenplatehoverconfig_t105_config = obj_drivenplatehoverconfig_t105[mTouch_mode];
 
 	if (get_object_address(SPT_DRIVENPLATEHOVERCONFIG_T105, 0) != OBJECT_NOT_FOUND) {
-		if (write_drivenplatehover_T105_config(drivenplatehoverconfig_t105_config) != CFG_WRITE_OK)
+		if (write_drivenplatehover_T105_config(drivenplatehoverconfig_t105_config) != CFG_WRITE_OK) {
 			dbg_cr("T105 Configuration Fail!!! , Line %d \n\r", __LINE__);
+			return -EIO;
+		}
 	}
+	return 0;
 }
 
 
 #endif
 
-static void reset_touch_config(void)
+static int reset_touch_config(void)
 {
-	mxt_T7_Power_Config_Init();
-	mxt_Acquisition_Config_T8_Init();
-	mxt_Multitouchscreen_T100_Init();
-	mxt_KeyArray_T15_Init();
-	mxt_CommsConfig_T18_Init();
-	mxt_Gpio_Pwm_T19_Init();
-	mxt_Proximity_Config_T23_Init();
+	bool failed = false;
+
+	failed |= mxt_T7_Power_Config_Init() != 0;
+	failed |= mxt_Acquisition_Config_T8_Init() != 0;
+	failed |= mxt_Multitouchscreen_T100_Init() != 0;
+	failed |= mxt_KeyArray_T15_Init() != 0;
+	failed |= mxt_CommsConfig_T18_Init() != 0;
+	failed |= mxt_Gpio_Pwm_T19_Init() != 0;
+	failed |= mxt_Proximity_Config_T23_Init() != 0;
 	//mxt_Selftest_T25_Init();
-	mxt_Grip_Suppression_T40_Config_Init();
-	mxt_Touch_Suppression_T42_Config_Init();
-	mxt_CTE_T46_Config_Init();
-	mxt_Stylus_T47_Config_Init();	
-	mxt_Adaptive_Threshold_T55_Config_Init();
-	mxt_Shieldless_T56_Config_Init();
-	mxt_Lensbending_T65_Config_Init();
-	mxt_Goldenreferences_T66_Config_Init();
-	mxt_Palmgestureprocessor_T69_Config_Init();
+	failed |= mxt_Grip_Suppression_T40_Config_Init() != 0;
+	failed |= mxt_Touch_Suppression_T42_Config_Init() != 0;
+	failed |= mxt_CTE_T46_Config_Init() != 0;
+	failed |= mxt_Stylus_T47_Config_Init() != 0;
+	failed |= mxt_Adaptive_Threshold_T55_Config_Init() != 0;
+	failed |= mxt_Shieldless_T56_Config_Init() != 0;
+	failed |= mxt_Lensbending_T65_Config_Init() != 0;
+	failed |= mxt_Goldenreferences_T66_Config_Init() != 0;
+	failed |= mxt_Palmgestureprocessor_T69_Config_Init() != 0;
 
 //++ p11309 - 2013.07.19 for T70 dynamic config
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(0);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(1);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(2);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(3);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(4);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(5);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(6);
- 	mxt_Dynamicconfigurationcontroller_T70_Config_Init(7);
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(0) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(1) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(2) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(3) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(4) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(5) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(6) != 0;
+	failed |= mxt_Dynamicconfigurationcontroller_T70_Config_Init(7) != 0;
 
-	mxt_Dynamicconfigurationcontainer_T71_Config_Init();
+	failed |= mxt_Dynamicconfigurationcontainer_T71_Config_Init() != 0;
 //-- p11309	
-	mxt_Noisesuppression_T72_Config_Init();
-	mxt_Glovedetection_T78_Config_Init();
+	failed |= mxt_Noisesuppression_T72_Config_Init() != 0;
+	failed |= mxt_Glovedetection_T78_Config_Init() != 0;
 
-	mxt_Retransmissioncompensation_T80_Config_Init();
-	mxt_Gestureprocess_T84_Config_Init();
-	mxt_Touchscreenhover_T101_config_Init();
-	mxt_Selfcapcbcrconfig_T102_config_Init();
-	mxt_Schnoisesuppression_T103_config_Init();
-	mxt_Auxtouch_T104_config_Init();
-	mxt_Drivenplatehoverconfig_T105_config_Init();
+	failed |= mxt_Retransmissioncompensation_T80_Config_Init() != 0;
+	failed |= mxt_Gestureprocess_T84_Config_Init() != 0;
+	failed |= mxt_Touchscreenhover_T101_config_Init() != 0;
+	failed |= mxt_Selfcapcbcrconfig_T102_config_Init() != 0;
+	failed |= mxt_Schnoisesuppression_T103_config_Init() != 0;
+	failed |= mxt_Auxtouch_T104_config_Init() != 0;
+	failed |= mxt_Drivenplatehoverconfig_T105_config_Init() != 0;
 	if(mxt_fw30_data->state == SUSMODE){
-    mxt_Power_Sleep();
-  }
+		failed |= mxt_Power_Sleep() != 0;
+	}
+	touch_mode_config_valid = !failed;
+	return failed ? -EIO : 0;
+}
+
+static int mxt_set_touch_mode(unsigned int mode)
+{
+	int previous_mode;
+	int ret = 0;
+
+	if (mode >= TOUCH_MODE_MAX_NUM)
+		return -EINVAL;
+
+	disable_irq(mxt_fw30_data->client->irq);
+	mutex_lock(&mxt_fw30_data->lock);
+	if (driver_setup != DRIVER_SETUP_OK) {
+		ret = -ENODEV;
+		goto out;
+	}
+	if (mTouch_mode == mode && touch_mode_config_valid)
+		goto out;
+	if (mxt_fw30_data->state == SUSMODE)
+		wake_lock_timeout(&touch_pen_wakelock,
+			msecs_to_jiffies(TOUCH_MODE_CHANGE_WAKELOCK_TIMEOUT));
+
+	previous_mode = mTouch_mode;
+	mTouch_mode = mode;
+	ret = reset_touch_config();
+#ifdef PAN_TOUCH_CAL_PMODE
+	if (pan_pmode_resume_cal && pan_touch_protection_mode())
+		ret = -EIO;
+#endif
+	if (ret) {
+		mTouch_mode = previous_mode;
+		touch_mode_config_valid = false;
+	}
+out:
+	mutex_unlock(&mxt_fw30_data->lock);
+	enable_irq(mxt_fw30_data->client->irq);
+	return ret;
 }
 
 uint8_t reset_chip(void)
@@ -3604,7 +3687,8 @@ void  clear_event(uint8_t clear)
 }
 
 #ifdef PAN_TOUCH_CAL_PMODE
-void pan_touch_protection_mode(void){
+int pan_touch_protection_mode(void){
+  int ret = 0;
   dbg_touch("pan_touch_protection_mode set\n");
   
   //2014.3.27 P13106 T8 TOUCH Auto Cal & Recal 
@@ -3617,6 +3701,7 @@ void pan_touch_protection_mode(void){
 
 	if (write_acquisition_T8_config(acquisition_config) != CFG_WRITE_OK) {
 		dbg_cr("write_acquisition_T8_config error\n");
+		ret = -EIO;
 	}
 #endif
 
@@ -3624,18 +3709,23 @@ void pan_touch_protection_mode(void){
   if(touchsuppression_t42_config.ctrl != 0){
     touchsuppression_t42_config.ctrl = 0;
     if (get_object_address(PROCI_TOUCHSUPPRESSION_T42, 0) != OBJECT_NOT_FOUND){
-		  if (write_touch_suppression_T42_config(touchsuppression_t42_config) != CFG_WRITE_OK)
-			  dbg_cr("T42 Configuration Fail!!! , Line %d \n", __LINE__);		
+		  if (write_touch_suppression_T42_config(touchsuppression_t42_config) != CFG_WRITE_OK) {
+			  dbg_cr("T42 Configuration Fail!!! , Line %d \n", __LINE__);
+			  ret = -EIO;
+		  }
 	  }
 	}
 	//2014.3.27 p13106 disable T80 touch suppression.
   if(retransmissioncompensation_t80_config.ctrl != 0){
   	retransmissioncompensation_t80_config.ctrl = 0;
   	if (get_object_address(PROCI_RETRANSMISSIONCOMPENSATION_T80, 0) != OBJECT_NOT_FOUND) {
-  		if (write_retransmissioncompensation_T80_config(retransmissioncompensation_t80_config) != CFG_WRITE_OK)
+  		if (write_retransmissioncompensation_T80_config(retransmissioncompensation_t80_config) != CFG_WRITE_OK) {
   			dbg_cr("T80 Configuration Fail!!! , Line %d \n\r", __LINE__);
+  			ret = -EIO;
+  		}
   	}
 	}
+	return ret;
 }
 
 #endif
@@ -5011,11 +5101,13 @@ static int mxt_suspend(struct i2c_client *client, pm_message_t mesg)
 	del_timer(&pan_pmode_autocal_timer);	
 
 	//2014.04.25 p13106 for check suppression when touch protection ends.
+	mutex_lock(&mxt_fw30_data->lock);
 	if(pan_pmode_check_sup_flag){
 	  del_timer(&pan_pmode_check_sup_timer);	
 	  mxt_Multitouchscreen_T100_Init();
 	  pan_pmode_check_sup_flag=false;  	  
 	}	
+	mutex_unlock(&mxt_fw30_data->lock);
 #endif
 
 #ifdef PAN_TOUCH_DETECT_GHOST
@@ -5028,11 +5120,14 @@ static int mxt_suspend(struct i2c_client *client, pm_message_t mesg)
 	}  
 #endif
 
+	disable_irq(mxt_fw30_data->client->irq);
+	mutex_lock(&mxt_fw30_data->lock);
 	if(mxt_fw30_data->state == SUSMODE){
+		mutex_unlock(&mxt_fw30_data->lock);
+		enable_irq(mxt_fw30_data->client->irq);
 		return 0;
 	}
 
-	disable_irq(mxt_fw30_data->client->irq);
 	mxt_fw30_data->state = SUSMODE;
 	mxt_Power_Sleep();
 	clear_event(TSC_CLEAR_ALL);
@@ -5045,6 +5140,7 @@ static int mxt_suspend(struct i2c_client *client, pm_message_t mesg)
 	if(mPan_KeyArray[0].key_state) mPan_KeyArray[0].key_state=false;
 	if(mPan_KeyArray[1].key_state) mPan_KeyArray[1].key_state=false;
 #endif
+	mutex_unlock(&mxt_fw30_data->lock);
 
 	dbg_op(" suspend complete\n");
 	return 0;
@@ -5054,7 +5150,9 @@ static int mxt_resume(struct i2c_client *client)
 {	
 	dbg_op("resume start\n");
 
+	mutex_lock(&mxt_fw30_data->lock);
 	if(mxt_fw30_data->state == APPMODE){
+		mutex_unlock(&mxt_fw30_data->lock);
 		return 0;
 	}
 
@@ -5093,6 +5191,7 @@ static int mxt_resume(struct i2c_client *client)
 
 	enable_irq(mxt_fw30_data->client->irq);
 	mxt_fw30_data->state = APPMODE;
+	mutex_unlock(&mxt_fw30_data->lock);
 
 
 	dbg_op("resume complete\n");
