@@ -4927,7 +4927,7 @@ U8 write_mem(U16 start, U8 size, U8 *mem)
 				break;
 			}
 			msleep(20);
-		}while(mxt_i2c_write(start,mem,size)<0);
+		}while((ret = mxt_i2c_write(start,mem,size)) < 0);
 		if(ret<0){
 		  dbg_cr("mxt_i2c_write fail after reset. ret=%d.\n", ret);
 		  rc = WRITE_MEM_FAILED;
