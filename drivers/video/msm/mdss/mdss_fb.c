@@ -528,122 +528,138 @@ static DEVICE_ATTR(panel_power_on, S_IRUGO | S_IWUSR, msm_fb_panel_show, NULL);
 #endif
 
 #ifdef CONFIG_F_SKYDISP_HBM_FOR_AMOLED
-static ssize_t msm_fb_hbm_store(struct device *dev, struct device_attribute *attr, 
-			const char *buf,size_t count)
+static ssize_t msm_fb_hbm_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
 {
 	struct fb_info *fbi = dev_get_drvdata(dev);
-	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
-	struct mdss_panel_info *pdata = mfd->panel_info;
-	struct mdss_panel_data * ctrl_pdata =NULL;
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+	int enabled;
 
-	ctrl_pdata = container_of(pdata, struct mdss_panel_data,
-				panel_info);
+	if (sysfs_streq(buf, "on"))
+		enabled = 1;
+	else if (sysfs_streq(buf, "off"))
+		enabled = 0;
+	else
+		return -EINVAL;
 
-	strlcpy(ctrl_pdata->hbm_state_ret, buf,
-		sizeof(ctrl_pdata->hbm_state_ret));
-	
- 	if(strncmp(ctrl_pdata->hbm_state_ret,"off",3) == 0)
-		ctrl_pdata->hbm_control(ctrl_pdata, 0);
-	else if(strncmp(ctrl_pdata->hbm_state_ret,"on",2) == 0) 
-		ctrl_pdata->hbm_control(ctrl_pdata, 1);
- 	else
- 		printk("msm_fb_hbm_store err\n");
+	if (!pdata->hbm_control)
+		return -ENODEV;
 
+	mutex_lock(&mfd->bl_lock);
+	if (!mfd->op_enable || !mfd->panel_power_on) {
+		mutex_unlock(&mfd->bl_lock);
+		return -EAGAIN;
+	}
+	pdata->hbm_control(pdata, enabled);
+	mutex_unlock(&mfd->bl_lock);
 	return count;
 }
+
 static ssize_t msm_fb_hbm_show(struct device *dev,
-					  struct device_attribute *attr, char *buf)
+		struct device_attribute *attr, char *buf)
 {
 	struct fb_info *fbi = dev_get_drvdata(dev);
-	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
-	struct mdss_panel_info *pdata = mfd->panel_info;
-	struct mdss_panel_data * ctrl_pdata =NULL;
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+	struct mdss_dsi_ctrl_pdata *ctrl = container_of(pdata,
+			struct mdss_dsi_ctrl_pdata, panel_data);
 
-	ctrl_pdata = container_of(pdata, struct mdss_panel_data,
-				panel_info);
-	
-	return sprintf(buf, "%s\n", ctrl_pdata->hbm_state_ret);
-
+	return sprintf(buf, "%s\n", ctrl->hbm_onoff ? "on" : "off");
 }
 
 static DEVICE_ATTR(hbm_ctl, S_IRUGO | S_IWUSR, msm_fb_hbm_show, msm_fb_hbm_store);
 
-static ssize_t msm_fb_acl_store(struct device *dev, struct device_attribute *attr, 
-			const char *buf,size_t count)
+static ssize_t msm_fb_acl_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
 {
 	struct fb_info *fbi = dev_get_drvdata(dev);
-	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
-	struct mdss_panel_info *pdata = mfd->panel_info;
-	struct mdss_panel_data * ctrl_pdata =NULL;
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+	int level;
 
-	ctrl_pdata = container_of(pdata, struct mdss_panel_data,
-				panel_info);
+	if (sysfs_streq(buf, "off"))
+		level = 0;
+	else if (sysfs_streq(buf, "25"))
+		level = 1;
+	else if (sysfs_streq(buf, "30"))
+		level = 2;
+	else if (sysfs_streq(buf, "50"))
+		level = 3;
+	else
+		return -EINVAL;
 
-	strlcpy(ctrl_pdata->hbm_state_ret, buf,
-		sizeof(ctrl_pdata->hbm_state_ret));
-	
- 	if(strncmp(ctrl_pdata->hbm_state_ret,"off",3) == 0)
-		ctrl_pdata->acl_control(ctrl_pdata, 0);
-	else if(strncmp(ctrl_pdata->hbm_state_ret,"25",2) == 0) 
-		ctrl_pdata->acl_control(ctrl_pdata, 1);
-	else if(strncmp(ctrl_pdata->hbm_state_ret,"30",2) == 0) 
-		ctrl_pdata->acl_control(ctrl_pdata, 2);
-	else if(strncmp(ctrl_pdata->hbm_state_ret,"50",2) == 0) 
-		ctrl_pdata->acl_control(ctrl_pdata, 3);
- 	else
- 		printk("msm_fb_acl_store err\n");
+	if (!pdata->acl_control)
+		return -ENODEV;
 
+	mutex_lock(&mfd->bl_lock);
+	if (!mfd->op_enable || !mfd->panel_power_on) {
+		mutex_unlock(&mfd->bl_lock);
+		return -EAGAIN;
+	}
+	pdata->acl_control(pdata, level);
+	mutex_unlock(&mfd->bl_lock);
 	return count;
 }
-static DEVICE_ATTR(acl_ctl, S_IRUGO | S_IWUSR, NULL, msm_fb_acl_store);
+
+static ssize_t msm_fb_acl_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	static const char * const levels[] = { "off", "25", "30", "50" };
+	struct fb_info *fbi = dev_get_drvdata(dev);
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+
+	return sprintf(buf, "%s\n", levels[pdata->acl_level]);
+}
+
+static DEVICE_ATTR(acl_ctl, S_IRUGO | S_IWUSR, msm_fb_acl_show, msm_fb_acl_store);
 #endif
 
 #ifdef CONFIG_F_SKYDISP_CABC_CONTROL
 extern void cabc_control(struct mdss_panel_data *pdata, int state);
-char cabc_state_ret[5];
-static bool prev_cabc=0;
-static ssize_t msm_fb_cabc_store(struct device *dev, struct device_attribute *attr, 
-			const char *buf,size_t count)
+
+static ssize_t msm_fb_cabc_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
 {
-	bool cabc = 0;
 	struct fb_info *fbi = dev_get_drvdata(dev);
-	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
-	struct mdss_panel_info *pdata = mfd->panel_info;
-	struct mdss_panel_data * ctrl_pdata =NULL;
- 	strlcpy(cabc_state_ret, buf, sizeof(cabc_state_ret));
- 	if(strncmp(cabc_state_ret,"on",2) == 0)
-		cabc = true;
-	else if(strncmp(cabc_state_ret,"off",3) == 0) 
-		cabc = false;
- 	else
- 		printk("msm_fb_cabc_store err\n");
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+	bool enabled;
 
-	if( !(mfd) || !(mfd->op_enable) || (cabc && prev_cabc)  )
-	{
-		printk(KERN_ERR "msm_fb_cabc_store+, do not store cabc. op_enable=%d, cabc=%d, prev_cabc=%d\n", mfd->op_enable, cabc, prev_cabc);
-		return count;
-	}
-	
-	ctrl_pdata = container_of(pdata, struct mdss_panel_data,
-				panel_info);
-
-	if(cabc)
-		cabc_control(ctrl_pdata,1);
+	if (sysfs_streq(buf, "on"))
+		enabled = true;
+	else if (sysfs_streq(buf, "off"))
+		enabled = false;
 	else
-		cabc_control(ctrl_pdata,0);
+		return -EINVAL;
 
-
-	prev_cabc = cabc;
-	printk("msm_fb_cabc_store : %s\n",buf);
+	mutex_lock(&mfd->bl_lock);
+	if (!mfd->op_enable || !mfd->panel_power_on) {
+		mutex_unlock(&mfd->bl_lock);
+		return -EAGAIN;
+	}
+	if (enabled != pdata->cabc_enabled) {
+		cabc_control(pdata, enabled);
+	}
+	mutex_unlock(&mfd->bl_lock);
 	return count;
 }
-static ssize_t msm_fb_cabc_show(struct device *dev,
-					  struct device_attribute *attr, char *buf)
-{
-	printk("msm_fb_cabc_show : %s \n",cabc_state_ret);
-	
-	return sprintf(buf, "%s\n", cabc_state_ret);
 
+static ssize_t msm_fb_cabc_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct fb_info *fbi = dev_get_drvdata(dev);
+	struct msm_fb_data_type *mfd = fbi->par;
+	struct mdss_panel_data *pdata = container_of(mfd->panel_info,
+			struct mdss_panel_data, panel_info);
+
+	return sprintf(buf, "%s\n", pdata->cabc_enabled ? "on" : "off");
 }
 
 static DEVICE_ATTR(cabc_ctl, S_IRUGO | S_IWUSR, msm_fb_cabc_show, msm_fb_cabc_store);

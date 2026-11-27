@@ -384,9 +384,12 @@ struct mdss_panel_data {
 	int silent_flag;
 	int silent_backlight;
 #endif
+#ifdef CONFIG_F_SKYDISP_CABC_CONTROL
+	bool cabc_enabled;
+#endif
 #ifdef CONFIG_F_SKYDISP_HBM_FOR_AMOLED
 	int hbm_flag;
-	char hbm_state_ret[5];
+	u8 acl_level;
 	void (*hbm_control)(struct mdss_panel_data *pdata, int state);
 	void (*acl_control)(struct mdss_panel_data *pdata, int state);
 #endif

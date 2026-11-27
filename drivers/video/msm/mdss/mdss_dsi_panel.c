@@ -186,6 +186,10 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 			struct dsi_panel_cmds *pcmds)
 {
 	struct dcs_cmd_req cmdreq;
+#if defined(CONFIG_F_SKYDISP_CABC_CONTROL) || \
+	defined(CONFIG_F_SKYDISP_HBM_FOR_AMOLED)
+	int i;
+#endif
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
 	cmdreq.cmds = pcmds->cmds;
@@ -200,6 +204,27 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 	cmdreq.cb = NULL;
 
 	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
+#if defined(CONFIG_F_SKYDISP_CABC_CONTROL) || \
+	defined(CONFIG_F_SKYDISP_HBM_FOR_AMOLED)
+	for (i = 0; i < pcmds->cmd_cnt; i++) {
+		const struct dsi_cmd_desc *cmd = &pcmds->cmds[i];
+
+		if (cmd->dchdr.dlen != 2 ||
+		    (cmd->dchdr.dtype != DTYPE_DCS_WRITE1 &&
+		     cmd->dchdr.dtype != DTYPE_DCS_LWRITE))
+			continue;
+#ifdef CONFIG_F_SKYDISP_CABC_CONTROL
+		if (cmd->payload[0] == 0x55)
+			ctrl->panel_data.cabc_enabled = cmd->payload[1] != 0;
+#endif
+#ifdef CONFIG_F_SKYDISP_HBM_FOR_AMOLED
+		if (cmd->payload[0] == 0x55)
+			ctrl->panel_data.acl_level = cmd->payload[1] & 0x03;
+		else if (cmd->payload[0] == 0x53)
+			ctrl->hbm_onoff = !!(cmd->payload[1] & 0x80);
+#endif
+	}
+#endif
 }
 
 #if defined (CONFIG_F_SKYDISP_EF56_SS) || defined (CONFIG_F_SKYDISP_EF59_SS) || defined (CONFIG_F_SKYDISP_EF60_SS)
@@ -877,6 +902,7 @@ void acl_control(struct mdss_panel_data *pdata, int state)
 	
 	mdss_dsi_set_tx_power_mode(1 , pdata );
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF, false);	
+	pdata->acl_level = state;
 	pr_info("Oled acl  = %d \n",state );
 }
 void hbm_control_magna(struct mdss_panel_data *pdata, int state)
@@ -938,6 +964,7 @@ void hbm_control_magna(struct mdss_panel_data *pdata, int state)
 	
 	mdss_dsi_set_tx_power_mode(1 , pdata );
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF, false);
+	pdata->acl_level = acl_data[1];
 	//pdata->hbm_flag = state;
 	pr_info("Oled hbm %s \n",state ? "on" : "off" );
 
@@ -1013,6 +1040,7 @@ void hbm_control_ddi(struct mdss_panel_data *pdata, int state)
 	}	
 	mdss_dsi_set_tx_power_mode(1 , &ctrl_pdata->panel_data );
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF, false);
+	pdata->acl_level = 1;
 	//pdata->hbm_flag = state;
 	pr_info("Oled hbm %s \n",state ? "on" : "off" );
 }
@@ -2231,6 +2259,7 @@ void mtp_read_work(struct work_struct *work)
 		read_reg_chipdependency(ctrl_pdata,0x00,33);
 #ifdef CONFIG_F_SKYDISP_HBM_FOR_AMOLED
 	ctrl_pdata->panel_data.hbm_control = hbm_control_magna;
+	ctrl_pdata->panel_data.acl_control = acl_control;
 #endif	
 	}
 	else
