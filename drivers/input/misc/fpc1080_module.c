@@ -438,6 +438,17 @@ int init_fpc1080_hw_setting(void);
 module_init(fpc1080_init);
 module_exit(fpc1080_exit);
 
+static ssize_t sensor_present_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%u\n",
+			 !gpio_get_value(BUMPER_CASE) &&
+			 !gpio_get_value(GPIO_BTP_ATTACH) &&
+			 ACCESS_ONCE(FPC1080_PLUG_PROBE) == 1);
+}
+
+static DEVICE_ATTR(sensor_present, S_IRUGO, sensor_present_show, NULL);
+
 void set_finger_cover_state(int state)
 {
 	int error = 0;
@@ -3187,8 +3198,10 @@ static int fpc1080_cleanup(struct fpc1080_data *fpc1080)
 		kthread_stop(fpc1080->thread_task.thread);
 	}
 
-	if (!IS_ERR_OR_NULL(fpc1080->device))
+	if (!IS_ERR_OR_NULL(fpc1080->device)) {
+		device_remove_file(fpc1080->device, &dev_attr_sensor_present);
 		device_destroy(fpc1080->class, fpc1080->devno);
+	}
 
 	class_destroy(fpc1080->class);
 
@@ -3470,6 +3483,9 @@ DBG("[%s] \n", __func__);
 		error = PTR_ERR(fpc1080->device);
 		goto err;
 	}
+	error = device_create_file(fpc1080->device, &dev_attr_sensor_present);
+	if (error)
+		goto err;
 	
 	fpc1080->adc_setup.gain = fpc1080_pdata->adc_setup.gain;
 	fpc1080->adc_setup.offset = fpc1080_pdata->adc_setup.offset;
